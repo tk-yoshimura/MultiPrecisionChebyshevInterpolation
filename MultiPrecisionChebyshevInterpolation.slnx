@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="MultiPrecisionChebyshevInterpolationTests/MultiPrecisionChebyshevInterpolationTests.csproj" Id="0266868a-8202-419b-9705-8b51088a93ec">
+    <BuildDependency Project="MultiPrecisionChebyshevInterpolation\MultiPrecisionChebyshevInterpolation.csproj" />
+  </Project>
+  <Project Path="MultiPrecisionChebyshevInterpolation\MultiPrecisionChebyshevInterpolation.csproj" />
+</Solution>
