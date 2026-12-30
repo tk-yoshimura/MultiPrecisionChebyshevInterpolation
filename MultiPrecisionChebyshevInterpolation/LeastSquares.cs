@@ -62,6 +62,29 @@ namespace MultiPrecisionChebyshevInterpolation {
             return parameters;
         }
 
+        // Keep the triangular part of an unpivoted QR before appending the next batch.
+        // The discarded rows have zero design coefficients, so their transformed
+        // targets add only a constant to the least-squares objective.
+        internal static void Compress(MultiPrecision<TPrecision>[][] columns, MultiPrecision<TPrecision>[] target) {
+            for (int k = 0; k < columns.Length; k++) {
+                MultiPrecision<TPrecision>[] reflector = columns[k];
+                MultiPrecision<TPrecision> length = MultiPrecision<TPrecision>.Sqrt(SquareNorm(reflector, k));
+                if (length == 0) {
+                    continue;
+                }
+
+                MultiPrecision<TPrecision> diagonal = reflector[k] >= 0 ? -length : length;
+                reflector[k] -= diagonal;
+                MultiPrecision<TPrecision> factor = 2 / SquareNorm(reflector, k);
+                for (int column = k + 1; column < columns.Length; column++) {
+                    Reflect(columns[column], reflector, factor, k);
+                }
+                Reflect(target, reflector, factor, k);
+                reflector[k] = diagonal;
+                Array.Fill(reflector, MultiPrecision<TPrecision>.Zero, k + 1, columns.Length - k - 1);
+            }
+        }
+
         private static MultiPrecision<TPrecision> SquareNorm(MultiPrecision<TPrecision>[] values, int start) {
             MultiPrecision<TPrecision> sum = MultiPrecision<TPrecision>.Zero;
             for (int row = start; row < values.Length; row++) {

@@ -89,6 +89,20 @@ Console.WriteLine(model.Predict(new Vector(new Real[] { (Real)1 / 2 })));
 
 For explicit terms, pass one `numeratorDegrees` list per output and a single `denominatorDegrees` list. Each `intercepts` entry can fix the corresponding numerator's constant coefficient. A null entry leaves it free. Predicting a single point returns one vector in output order. Predicting a matrix returns one row per point and one column per output component.
 
+### Rational approximation with linearly combined numerators
+
+`LinearCombinationRationalChebyshevInterpolation<TPrecision>.Fit` takes a sequence of weighted scalar observations.
+Each observation supplies spatial coordinates in `[-1, 1]`, one known multiplier per numerator, and a target.
+For example, multipliers `[1, t, t*t]` let three spatial numerators have separate total degrees while sharing a
+spatial denominator. The fit minimizes the weighted squared cross-multiplied residual, with the denominator's
+constant coefficient fixed at one.
+
+The fitter consumes observations once and reduces successive batches by multiprecision QR. Pass `reportProgress`
+to observe the cumulative number of positive-weight equations.
+`Degrees` is the shared total-degree term order. Each coefficient vector uses the prefix for its own degree.
+Call `CreateEvaluator()` and `SetPoint(...)` to evaluate the denominator and the individual numerators before
+combining them with the multipliers at the evaluation point.
+
 ## Licence
 
 [MIT](LICENSE)
