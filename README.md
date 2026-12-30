@@ -5,11 +5,13 @@ Multivariate polynomial interpolation and rational approximation in a first-kind
 ## Requirement
 
 - .NET 10.0
-- [MultiPrecision](https://github.com/tk-yoshimura/MultiPrecision) 7.1.0
-- [MultiPrecisionAlgebra](https://github.com/tk-yoshimura/MultiPrecisionAlgebra) 3.0.0
+- [MultiPrecision](https://github.com/tk-yoshimura/MultiPrecision)
+- [MultiPrecisionAlgebra](https://github.com/tk-yoshimura/MultiPrecisionAlgebra)
 
 ## Install
 
+[Download DLL](https://github.com/tk-yoshimura/MultiPrecisionChebyshevInterpolation/releases)\
+[Download Nuget](https://www.nuget.org/packages/tyoshimura.multiprecision.chebyshevinterpolation/)
 
 ## Usage
 
