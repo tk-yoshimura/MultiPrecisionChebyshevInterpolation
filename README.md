@@ -1,6 +1,6 @@
 # MultiPrecisionChebyshevInterpolation
 
-Multivariate polynomial interpolation and rational approximation in a first-kind Chebyshev product basis. The library fits coefficients with multiprecision QR and supports multiple outputs with separate numerators and a shared denominator.
+Multivariate polynomial interpolation and rational approximation in a first-kind Chebyshev product basis. The library fits coefficients with multiprecision QR and supports multiple outputs with separate numerators and a shared denominator. 
 
 ## Requirement
 
