@@ -1,5 +1,6 @@
 using MultiPrecision;
 using MultiPrecisionAlgebra;
+using System.Collections.Concurrent;
 
 namespace MultiPrecisionChebyshevInterpolation {
     internal sealed class ChebyshevFit<TPrecision> where TPrecision : struct, IConstant {
@@ -28,7 +29,7 @@ namespace MultiPrecisionChebyshevInterpolation {
             return FromColumns(xs, ys.Dim);
         }
 
-        private static Matrix<TPrecision> FromColumns(Vector<TPrecision>[] xs, int responseRows) {
+        internal static Matrix<TPrecision> FromColumns(Vector<TPrecision>[] xs, int responseRows) {
             ArgumentNullException.ThrowIfNull(xs);
             if (xs.Length == 0 || responseRows == 0 || xs.Any(axis => axis is null || axis.Dim != responseRows)) {
                 throw new ArgumentException("Expected at least one variable and one value per response in each variable.", nameof(xs));
@@ -123,6 +124,10 @@ namespace MultiPrecisionChebyshevInterpolation {
             private readonly Vector<TPrecision>[] ys;
             private readonly (int Row, MultiPrecision<TPrecision> Weight)[] active;
             private readonly Domain domain;
+            private readonly Lazy<MultiPrecision<TPrecision>[]> scales;
+            private readonly BasisCache? basisCache;
+            private readonly ConcurrentDictionary<int[], Lazy<MultiPrecision<TPrecision>[]>>? weightedColumns;
+            private readonly ConcurrentDictionary<(MultiPrecision<TPrecision>[] Column, int Component, int Power), Lazy<MultiPrecision<TPrecision>>>? moments;
 
             internal Training(Matrix<TPrecision> xs, Vector<TPrecision> ys, Vector<TPrecision>? weights)
                 : this(xs, SingleResponse(ys), weights) { }
@@ -133,17 +138,17 @@ namespace MultiPrecisionChebyshevInterpolation {
             internal Training(Vector<TPrecision>[] xs, Vector<TPrecision>[] ys, Vector<TPrecision>? weights)
                 : this(FromColumns(xs, ResponseRowCount(ys)), ys, weights) { }
 
-            private static Vector<TPrecision>[] SingleResponse(Vector<TPrecision> ys) {
+            internal static Vector<TPrecision>[] SingleResponse(Vector<TPrecision> ys) {
                 ArgumentNullException.ThrowIfNull(ys);
                 return [ys];
             }
 
-            private static Vector<TPrecision>[] ResponseColumns(Matrix<TPrecision> ys) {
+            internal static Vector<TPrecision>[] ResponseColumns(Matrix<TPrecision> ys) {
                 ArgumentNullException.ThrowIfNull(ys);
                 return ys.Verticals;
             }
 
-            private static int ResponseRowCount(Vector<TPrecision>[] ys) {
+            internal static int ResponseRowCount(Vector<TPrecision>[] ys) {
                 ArgumentNullException.ThrowIfNull(ys);
                 if (ys.Length == 0 || ys[0] is null) {
                     throw new ArgumentException("Expected at least one response component.", nameof(ys));
@@ -151,7 +156,7 @@ namespace MultiPrecisionChebyshevInterpolation {
                 return ys[0].Dim;
             }
 
-            private Training(Matrix<TPrecision> xs, Vector<TPrecision>[] ys, Vector<TPrecision>? weights) {
+            internal static void ValidateShape(Matrix<TPrecision> xs, Vector<TPrecision>[] ys) {
                 ArgumentNullException.ThrowIfNull(xs);
                 if (xs.Rows == 0 || xs.Columns == 0) {
                     throw new ArgumentException("Expected a nonempty design with one response per observation.", nameof(xs));
@@ -159,6 +164,11 @@ namespace MultiPrecisionChebyshevInterpolation {
                 if (xs.Rows != ResponseRowCount(ys) || ys.Any(component => component is null || component.Dim != xs.Rows)) {
                     throw new ArgumentException("Expected one response per observation in each component.", nameof(ys));
                 }
+            }
+
+            internal Training(Matrix<TPrecision> xs, Vector<TPrecision>[] ys, Vector<TPrecision>? weights,
+                              bool cacheBasis = false, Training? previous = null) {
+                ValidateShape(xs, ys);
                 if (weights is not null && weights.Dim != xs.Rows) {
                     throw new ArgumentException("Expected one weight per observation.", nameof(weights));
                 }
@@ -196,11 +206,49 @@ namespace MultiPrecisionChebyshevInterpolation {
                 }
                 active = [.. observations];
                 domain = new(lower, upper);
+                scales = new(() => {
+                    MultiPrecision<TPrecision> root = MultiPrecision<TPrecision>.Sqrt(active.Max(sample => sample.Weight)!);
+                    return Array.ConvertAll(active, sample => MultiPrecision<TPrecision>.Sqrt(sample.Weight) / root);
+                });
+                if (cacheBasis) {
+                    int[] rows = Array.ConvertAll(active, sample => sample.Row);
+                    basisCache = previous?.basisCache is { } cached && cached.Rows.AsSpan().SequenceEqual(rows)
+                        ? cached : new BasisCache(xs, domain, rows);
+                    weightedColumns = new(ChebyshevBasis<TPrecision>.DegreeComparer);
+                    moments = new();
+                }
             }
 
             internal int Dimensions => xs.Columns;
             internal int ObservationCount => active.Length;
             internal int OutputCount => ys.Length;
+
+            internal MultiPrecision<TPrecision> GetMoment(int[] degree, int component, int responsePower) {
+                MultiPrecision<TPrecision>[] column = basisCache!.GetColumn(degree);
+                return moments!.GetOrAdd((column, component, responsePower), static (key, training) => new(() => {
+                    MultiPrecision<TPrecision> sum = MultiPrecision<TPrecision>.Zero;
+                    for (int i = 0; i < training.active.Length; i++) {
+                        (int row, MultiPrecision<TPrecision> weight) = training.active[i];
+                        MultiPrecision<TPrecision> value = weight * key.Column[i];
+                        if (key.Power > 0) {
+                            value *= MultiPrecision<TPrecision>.Pow(training.ys[key.Component][row], key.Power);
+                        }
+                        sum += value;
+                    }
+                    return sum;
+                }), this).Value;
+            }
+
+            private MultiPrecision<TPrecision>[] GetWeightedColumn(int[] degree) =>
+                weightedColumns!.GetOrAdd(degree, static (key, training) => new(() => {
+                    MultiPrecision<TPrecision>[] values = training.basisCache!.GetColumn(key);
+                    MultiPrecision<TPrecision>[] scale = training.scales.Value;
+                    MultiPrecision<TPrecision>[] weighted = new MultiPrecision<TPrecision>[values.Length];
+                    for (int i = 0; i < values.Length; i++) {
+                        weighted[i] = scale[i] * values[i];
+                    }
+                    return weighted;
+                }), this).Value;
 
             internal ChebyshevFit<TPrecision> Fit(ChebyshevBasis<TPrecision> numerator, ChebyshevBasis<TPrecision>? denominator,
                                                   MultiPrecision<TPrecision>? intercept) =>
@@ -248,7 +296,7 @@ namespace MultiPrecisionChebyshevInterpolation {
                     throw new ArgumentException("The number of equations exceeds the supported array length.");
                 }
 
-                MultiPrecision<TPrecision> rootWeight = MultiPrecision<TPrecision>.Sqrt(active.Max(sample => sample.Weight)!);
+                MultiPrecision<TPrecision>[] scaleByRow = scales.Value;
                 // One response scale across components preserves their relative weights in the joint fit.
                 long responseExponent = long.MinValue;
                 for (int component = 0; component < OutputCount; component++) {
@@ -270,13 +318,37 @@ namespace MultiPrecisionChebyshevInterpolation {
                     }
                 }
                 MultiPrecision<TPrecision>[] target = new MultiPrecision<TPrecision>[(int)equationCount];
-                ChebyshevBasis<TPrecision>.Evaluator[] pBases = Array.ConvertAll(numerators, numerator => numerator.CreateEvaluator());
-                ChebyshevBasis<TPrecision>.Evaluator? qBasis = denominatorCount > 0 ? denominator!.CreateEvaluator() : null;
+                ChebyshevBasis<TPrecision>.Evaluator[]? pBases = null;
+                ChebyshevBasis<TPrecision>.Evaluator? qBasis = null;
+                MultiPrecision<TPrecision>[][][]? cachedNumerators = null;
+                MultiPrecision<TPrecision>[][]? cachedDenominator = null;
+                if (basisCache is null) {
+                    pBases = Array.ConvertAll(numerators, numerator => numerator.CreateEvaluator());
+                    qBasis = denominatorCount > 0 ? denominator!.CreateEvaluator() : null;
+                }
+                else {
+                    cachedNumerators = new MultiPrecision<TPrecision>[OutputCount][][];
+                    for (int component = 0; component < OutputCount; component++) {
+                        ChebyshevBasis<TPrecision> numerator = numerators[component];
+                        cachedNumerators[component] = new MultiPrecision<TPrecision>[numerator.Count][];
+                        for (int term = 0; term < numerator.Count; term++) {
+                            if (term != fixedIndices[component]) {
+                                cachedNumerators[component][term] = GetWeightedColumn(numerator.DegreeRow(term));
+                            }
+                        }
+                    }
+                    cachedDenominator = new MultiPrecision<TPrecision>[denominatorCount][];
+                    for (int term = 0; term < denominatorCount; term++) {
+                        cachedDenominator[term] = basisCache.GetColumn(denominator!.DegreeRow(term + 1));
+                    }
+                }
                 MultiPrecision<TPrecision>[] qValues = new MultiPrecision<TPrecision>[denominatorCount];
                 for (int i = 0; i < active.Length; i++) {
-                    (int row, MultiPrecision<TPrecision> weight) = active[i];
-                    domain.ReadPoint(xs, row, point);
-                    MultiPrecision<TPrecision> scale = MultiPrecision<TPrecision>.Sqrt(weight) / rootWeight;
+                    int row = active[i].Row;
+                    if (basisCache is null) {
+                        domain.ReadPoint(xs, row, point);
+                    }
+                    MultiPrecision<TPrecision> scale = scaleByRow[i];
                     if (qBasis is not null) {
                         qBasis.SetPoint(point);
                         for (int term = 0; term < denominatorCount; term++) {
@@ -287,17 +359,19 @@ namespace MultiPrecisionChebyshevInterpolation {
                         int equation = i * OutputCount + component;
                         MultiPrecision<TPrecision> response = MultiPrecision<TPrecision>.Ldexp(ys[component][row], -responseExponent);
                         target[equation] = scale * (response - constants[component]);
-                        ChebyshevBasis<TPrecision>.Evaluator pBasis = pBases[component];
-                        pBasis.SetPoint(point);
+                        ChebyshevBasis<TPrecision>.Evaluator? pBasis = pBases?[component];
+                        pBasis?.SetPoint(point);
                         for (int term = 0, column = offsets[component]; term < numerators[component].Count; term++) {
                             if (term != fixedIndices[component]) {
-                                columns[column++][equation] = scale * pBasis[term];
+                                columns[column++][equation] = cachedNumerators is null
+                                    ? scale * pBasis![term] : cachedNumerators[component][term][i];
                             }
                         }
                         // P_j - y_j(Q - 1) = y_j. Every component contributes to the same denominator columns.
                         MultiPrecision<TPrecision> negativeResponse = -scale * response;
                         for (int term = 0; term < denominatorCount; term++) {
-                            columns[numeratorCount + term][equation] = negativeResponse * qValues[term];
+                            MultiPrecision<TPrecision> feature = cachedDenominator is null ? qValues[term] : cachedDenominator[term][i];
+                            columns[numeratorCount + term][equation] = negativeResponse * feature;
                         }
                     }
                 }
@@ -317,6 +391,35 @@ namespace MultiPrecisionChebyshevInterpolation {
                     throw new ArithmeticException("The fitted coefficients exceed the representable range.");
                 }
                 return new(domain, numerators, denominator, p, q);
+            }
+
+            private sealed class BasisCache(Matrix<TPrecision> xs, Domain domain, int[] rows) {
+                private readonly Lazy<MultiPrecision<TPrecision>[]>[] coordinates = [.. Enumerable.Range(0, xs.Columns)
+                    .Select(axis => new Lazy<MultiPrecision<TPrecision>[]>(() => Array.ConvertAll(rows, row => domain.Normalize(xs[row, axis], axis))))];
+                private readonly ConcurrentDictionary<(int Axis, int Degree), Lazy<MultiPrecision<TPrecision>[]>> axisTerms = new();
+                private readonly ConcurrentDictionary<int[], Lazy<MultiPrecision<TPrecision>[]>> columns = new(ChebyshevBasis<TPrecision>.DegreeComparer);
+
+                internal int[] Rows { get; } = rows;
+
+                internal MultiPrecision<TPrecision>[] GetColumn(int[] degree) =>
+                    columns.GetOrAdd(degree, static (key, cache) => new(() => cache.ComputeColumn(key)), this).Value;
+
+                private MultiPrecision<TPrecision>[] ComputeColumn(int[] degree) {
+                    MultiPrecision<TPrecision>[] values = new MultiPrecision<TPrecision>[Rows.Length];
+                    Array.Fill(values, MultiPrecision<TPrecision>.One);
+                    for (int axis = 0; axis < degree.Length; axis++) {
+                        if (degree[axis] == 0) {
+                            continue;
+                        }
+                        MultiPrecision<TPrecision>[] factor = axisTerms.GetOrAdd((axis, degree[axis]), static (key, cache) => new(() =>
+                            Array.ConvertAll(cache.coordinates[key.Axis].Value,
+                                x => ChebyshevBasis<TPrecision>.Evaluator.EvaluatePair(x, key.Degree).Item1)), this).Value;
+                        for (int row = 0; row < values.Length; row++) {
+                            values[row] *= factor[row];
+                        }
+                    }
+                    return values;
+                }
             }
         }
 

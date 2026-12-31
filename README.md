@@ -43,6 +43,17 @@ Console.WriteLine(model.Predict(new Vector(new Real[] { (Real)1 / 2, (Real)1 / 4
 
 To select specific terms, pass `degrees` with one row per term and one nonnegative Chebyshev degree per input variable. For example, `[2, 1]` selects the product `T2(u) * T1(v)` in normalized coordinates. Explicit degree rows retain their order. An all-zero row selects the constant basis term, whose coefficient can be fixed with `intercept`. The fit interpolates for a square, full-rank system and uses weighted least squares when overdetermined.
 
+#### Convert to the monomial basis
+
+`ChebyshevBasisConversion<TPrecision>.ToMonomialBasis` expands Chebyshev polynomials algebraically with multiprecision arithmetic. For a univariate coefficient vector, it returns coefficients of `1, x, x², ...`. For multivariate products, pass the degree rows and coefficients to get monomial exponents and coefficients in increasing total degree.
+
+```csharp
+var (powers, coefficients) = ChebyshevBasisConversion<Pow2.N8>.ToMonomialBasis(
+    model.Degrees, model.Parameters, model.LowerBounds, model.UpperBounds);
+```
+
+With bounds, the result uses the model's original coordinates. Omit the bounds to expand in the normalized Chebyshev coordinates. For a rational model, convert the numerator and denominator separately using their respective degree rows and coefficients.
+
 ### Rational approximation
 
 `RationalChebyshevInterpolation` fits `P(x) / Q(x)` by minimizing the weighted squared residuals of `P(x) - y Q(x)`. The coefficient of the constant basis term of `Q` is fixed at one.
@@ -91,6 +102,30 @@ Console.WriteLine(model.Predict(new Vector(new Real[] { (Real)1 / 2 })));
 
 For explicit terms, pass one `numeratorDegrees` list per output and a single `denominatorDegrees` list. Each `intercepts` entry can fix the corresponding numerator's constant coefficient. A null entry leaves it free. Predicting a single point returns one vector in output order. Predicting a matrix returns one row per point and one column per output component.
 
+### Reuse a sum table across fits
+
+Create a `SumTable<TPrecision>` from fixed observations and pass it to `Fit` when trying different degrees or terms. Polynomial, rational, and vector-valued rational fits share cached normalized Chebyshev terms and weighted numerator columns. Each fit solves its selected system by multiprecision QR.
+
+```csharp
+using System;
+using MultiPrecision;
+using MultiPrecisionChebyshevInterpolation;
+using Real = MultiPrecision.MultiPrecision<MultiPrecision.Pow2.N8>;
+using Vector = MultiPrecisionAlgebra.Vector<MultiPrecision.Pow2.N8>;
+
+Vector x = new(new Real[] { -1, (Real)(-1) / 2, 0, (Real)1 / 2, 1 });
+Vector y = (2 + 3 * x + 5 * x * x) / (1 + ((Real)1 / 4) * x);
+var table = new SumTable<Pow2.N8>(x, y);
+
+var polynomial = ChebyshevInterpolation<Pow2.N8>.Fit(table, maxDegree: 2);
+var rational = RationalChebyshevInterpolation<Pow2.N8>.Fit(table, numeratorMaxDegree: 2, denominatorMaxDegree: 1);
+Console.WriteLine(polynomial.Parameters);
+Console.WriteLine(rational.DenominatorParameters);
+Console.WriteLine(table[[1], 1]); // Weighted sum of T1(x) times y
+```
+
+Set `table.W` to change the default weights. The table retains unweighted basis values when the same rows stay active. Passing `weights` to `Fit` applies them only to that fit. The indexer `table[degrees, responsePower]` caches weighted moments of Chebyshev products and powers of the first response. Use `GetMoment` to select another response component.
+
 ### Rational approximation with linearly combined numerators
 
 `LinearCombinationRationalChebyshevInterpolation<TPrecision>.Fit` takes a sequence of weighted scalar observations.
@@ -104,6 +139,8 @@ to observe the cumulative number of positive-weight equations.
 `Degrees` is the shared total-degree term order. Each coefficient vector uses the prefix for its own degree.
 Call `CreateEvaluator()` and `SetPoint(...)` to evaluate the denominator and the individual numerators before
 combining them with the multipliers at the evaluation point.
+
+For repeated fits, construct a `LinearCombinationChebyshevSumTable<TPrecision>` from the observation sequence and the largest degrees per numerator and denominator. Pass it to `Fit` with any configuration within those degree bounds. The table consumes the sequence once and retains a compact weighted design in QR form, so subsequent fits can select their columns without reading the observations again.
 
 ## Licence
 

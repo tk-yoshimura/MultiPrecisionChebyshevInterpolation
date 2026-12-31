@@ -31,8 +31,10 @@ namespace MultiPrecisionChebyshevInterpolationTests {
             Vector ys = new(new Real[] { -9, 3 + 7 * offset, 15 });
 
             var model = ChebyshevInterpolation<Pow2.N8>.Fit(xs, ys, 1);
+            var cached = ChebyshevInterpolation<Pow2.N8>.Fit(new SumTable<Pow2.N8>(xs, ys), 1);
 
             AssertCoefficients([3, 5, 7], model.Parameters, 150);
+            AssertCoefficients([3, 5, 7], cached.Parameters, 150);
             AssertNear(1, model.Predict(new Vector(new Real[] { 1, -1 })), 150);
         }
 
@@ -206,6 +208,127 @@ namespace MultiPrecisionChebyshevInterpolationTests {
             Assert.ThrowsExactly<ArgumentException>(() => ChebyshevInterpolation<Pow2.N8>.Fit(dependent, ys, new int[][] { [0, 0], [0, 0] }));
             Assert.ThrowsExactly<ArgumentException>(() => RationalChebyshevInterpolation<Pow2.N8>.Fit(dependent, ys,
                 new int[][] { [0, 0] }, new int[][] { [0, 0] }));
+        }
+
+        [TestMethod]
+        public void SumTableSnapshotsObservationsAndSeparatesWeightConfigurations() {
+            Vector x = new(new Real[] { 0, 1, 2 });
+            Vector y = new(new Real[] { 1, 3, 7 });
+            var table = new SumTable<Pow2.N8>(x, y);
+            Assert.AreEqual((Real)6, table[[1], 1]);
+            Assert.AreEqual((Real)59, table[[0], 2]);
+
+            x[2] = 100;
+            y[2] = -10;
+            Vector weights = new(new Real[] { 0, 2, 1 });
+            table.W = weights;
+            weights[1] = 0;
+            table.W![0] = 10;
+            Assert.AreEqual((Real)1, table[[1], 1]);
+            var weighted = ChebyshevInterpolation<Pow2.N8>.Fit(table, 0);
+            AssertNear((Real)13 / 3, weighted.Parameters[0]);
+            Assert.AreEqual(Real.One, weighted.LowerBounds[0]);
+
+            var overridden = ChebyshevInterpolation<Pow2.N8>.Fit(table, 0, weights: new Vector(new Real[] { 1, 0, 1 }));
+            AssertNear(4, overridden.Parameters[0]);
+            Assert.AreEqual((Real)1, table[[1], 1]);
+
+            table.W = new Vector(new Real[] { 0, 1, 1 });
+            Assert.AreEqual((Real)4, table[[1], 1]);
+            AssertNear(5, ChebyshevInterpolation<Pow2.N8>.Fit(table, 0).Parameters[0]);
+            Assert.ThrowsExactly<ArgumentException>(() => table.W = new Vector(new Real[] { 0, -1, 1 }));
+            Assert.AreEqual((Real)4, table[[1], 1]);
+            table.W = null;
+            Assert.AreEqual((Real)6, table[[1], 1]);
+        }
+
+        [TestMethod]
+        public void SumTableSupportsConcurrentPolynomialAndRationalFits() {
+            (Matrix xs, Vector ys) = Grid((u, v) => (u, v, RationalValue(u, v)));
+            var table = new SumTable<Pow2.N8>(xs, ys);
+            var polynomial = ChebyshevInterpolation<Pow2.N8>.Fit(xs, ys, 2);
+            Real moment = 0;
+            for (int row = 0; row < xs.Rows; row++) {
+                moment += xs[row, 0] * xs[row, 1] * ys[row];
+            }
+
+            Parallel.For(0, 8, _ => {
+                AssertCoefficients((Real[])polynomial.Parameters, ChebyshevInterpolation<Pow2.N8>.Fit(table, 2).Parameters);
+                var rational = RationalChebyshevInterpolation<Pow2.N8>.Fit(table,
+                    numeratorDegrees: [[1, 1], [0, 0], [1, 0], [0, 1]], denominatorDegrees: [[1, 0], [0, 1]], intercept: 3);
+                AssertCoefficients([1, 3, 2, -4], rational.NumeratorParameters);
+                AssertCoefficients([1, (Real)1 / 8, (Real)(-1) / 16], rational.DenominatorParameters);
+                AssertNear(moment, table[[1, 1], 1]);
+            });
+        }
+
+        [TestMethod]
+        public void SumTableCachesTermsAcrossVectorRationalModels() {
+            Matrix xs = new(new Real[,] { { -1 }, { 0 }, { 1 } });
+            Matrix ys = Matrix.Zero(3, 2);
+            for (int row = 0; row < xs.Rows; row++) {
+                Real x = xs[row, 0];
+                Real q = 1 + x / 16 + (2 * x * x - 1) / 8;
+                ys[row, 0] = (3 + 2 * x) / q;
+                ys[row, 1] = (-1 + 5 * x) / q;
+            }
+            var table = new SumTable<Pow2.N8>(xs, ys);
+
+            var cached = VectorRationalChebyshevInterpolation<Pow2.N8>.Fit(table, [1, 1], 2);
+            var reordered = VectorRationalChebyshevInterpolation<Pow2.N8>.Fit(table,
+                numeratorDegrees: [[[1], [0]], [[0], [1]]], denominatorDegrees: [[2], [1]]);
+
+            AssertCoefficients([1, (Real)1 / 16, (Real)1 / 8], cached.DenominatorParameters);
+            AssertCoefficients([1, (Real)1 / 8, (Real)1 / 16], reordered.DenominatorParameters);
+            AssertCoefficients([2, 3], reordered.NumeratorParameters[0]);
+            AssertCoefficients([-1, 5], reordered.NumeratorParameters[1]);
+            AssertNear(ys[0, 1] + ys[1, 1] + ys[2, 1], table.GetMoment([0], 1, 1));
+        }
+
+        [TestMethod]
+        public void LinearCombinationSumTableReusesOneEnumerationAcrossDegreeSelections() {
+            int enumerations = 0;
+            long progress = 0;
+            var table = new LinearCombinationChebyshevSumTable<Pow2.N8>(ReadOnce(), 1, [3, 2], 2,
+                reportProgress: count => progress = count);
+
+            var exact = LinearCombinationRationalChebyshevInterpolation<Pow2.N8>.Fit(table, [1, 0], 1);
+            var smaller = LinearCombinationRationalChebyshevInterpolation<Pow2.N8>.Fit(table, [0, 0], 0);
+            var direct = LinearCombinationRationalChebyshevInterpolation<Pow2.N8>.Fit(Observations(), 1, [0, 0], 0);
+
+            Assert.AreEqual(1, enumerations);
+            Assert.AreEqual(600L, table.ObservationCount);
+            Assert.AreEqual(table.ObservationCount, progress);
+            AssertCoefficients([2, 3], exact.NumeratorParameters[0]);
+            AssertCoefficients([-1], exact.NumeratorParameters[1]);
+            AssertCoefficients([1, (Real)1 / 8], exact.DenominatorParameters);
+            AssertCoefficients((Real[])direct.NumeratorParameters[0], smaller.NumeratorParameters[0]);
+            AssertCoefficients((Real[])direct.NumeratorParameters[1], smaller.NumeratorParameters[1]);
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
+                LinearCombinationRationalChebyshevInterpolation<Pow2.N8>.Fit(table, [0, 3], 0));
+
+            var shortTable = new LinearCombinationChebyshevSumTable<Pow2.N8>(Observations().Take(2), 1, [3, 2], 2);
+            var shortModel = LinearCombinationRationalChebyshevInterpolation<Pow2.N8>.Fit(shortTable, [0, 0], 0);
+            Assert.AreEqual(2, shortModel.NumeratorParameters.Length);
+            Assert.ThrowsExactly<ArgumentException>(() =>
+                LinearCombinationRationalChebyshevInterpolation<Pow2.N8>.Fit(shortTable, [1, 0], 1));
+
+            IEnumerable<LinearCombinationChebyshevObservation<Pow2.N8>> ReadOnce() {
+                enumerations++;
+                Assert.AreEqual(1, enumerations);
+                foreach (var observation in Observations()) {
+                    yield return observation;
+                }
+            }
+
+            static IEnumerable<LinearCombinationChebyshevObservation<Pow2.N8>> Observations() {
+                for (int i = 0; i < 600; i++) {
+                    Real x = (Real)(i % 5 - 2) / 2;
+                    Real multiplier = i % 2 == 0 ? Real.One : -Real.One;
+                    Real response = (2 + 3 * x - multiplier) / (1 + x / 8);
+                    yield return new([x], [Real.One, multiplier], response, 1 + i % 3);
+                }
+            }
         }
 
         private static Real RationalValue(Real u, Real v) => (3 + 2 * u - 4 * v + u * v) / (1 + u / 8 - v / 16);

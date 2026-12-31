@@ -42,8 +42,19 @@ namespace MultiPrecisionChebyshevInterpolation {
         /// The optional intercept fixes the coefficient of the all-zero degree row. Zero-weight observations are ignored.
         /// </remarks>
         public static ChebyshevInterpolation<TPrecision> Fit(Matrix<TPrecision> xs, Vector<TPrecision> ys, int maxDegree,
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
+            Fit(new ChebyshevFit<TPrecision>.Training(xs, ys, weights), maxDegree, intercept);
+
+        /// <summary>Fits a total-degree basis using cached observations and Chebyshev terms.</summary>
+        /// <remarks>Omitting weights uses the table's default weights.</remarks>
+        public static ChebyshevInterpolation<TPrecision> Fit(SumTable<TPrecision> sumTable, int maxDegree,
             MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
-            ChebyshevFit<TPrecision>.Training data = new(xs, ys, weights);
+            ArgumentNullException.ThrowIfNull(sumTable);
+            return Fit(sumTable.CaptureWeights(weights, scalar: true), maxDegree, intercept);
+        }
+
+        private static ChebyshevInterpolation<TPrecision> Fit(ChebyshevFit<TPrecision>.Training data, int maxDegree,
+            MultiPrecision<TPrecision>? intercept) {
             long maxTerms = (long)data.ObservationCount + (intercept is null ? 0 : 1);
             ChebyshevBasis<TPrecision> basis = ChebyshevBasis<TPrecision>.FromTotalDegree(data.Dimensions, maxDegree, maxTerms, nameof(maxDegree));
             return new(data.Fit(basis, null, intercept));
@@ -60,8 +71,18 @@ namespace MultiPrecisionChebyshevInterpolation {
         /// A nonzero intercept requires an all-zero degree row.
         /// </remarks>
         public static ChebyshevInterpolation<TPrecision> Fit(Matrix<TPrecision> xs, Vector<TPrecision> ys,
+            IReadOnlyList<IReadOnlyList<int>> degrees, MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
+            Fit(new ChebyshevFit<TPrecision>.Training(xs, ys, weights), degrees, intercept);
+
+        /// <summary>Fits explicit degree rows using cached observations and Chebyshev terms.</summary>
+        public static ChebyshevInterpolation<TPrecision> Fit(SumTable<TPrecision> sumTable,
             IReadOnlyList<IReadOnlyList<int>> degrees, MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
-            ChebyshevFit<TPrecision>.Training data = new(xs, ys, weights);
+            ArgumentNullException.ThrowIfNull(sumTable);
+            return Fit(sumTable.CaptureWeights(weights, scalar: true), degrees, intercept);
+        }
+
+        private static ChebyshevInterpolation<TPrecision> Fit(ChebyshevFit<TPrecision>.Training data,
+            IReadOnlyList<IReadOnlyList<int>> degrees, MultiPrecision<TPrecision>? intercept) {
             ChebyshevBasis<TPrecision> basis = ChebyshevBasis<TPrecision>.FromDegrees(data.Dimensions, degrees, nameof(degrees));
             return new(data.Fit(basis, null, intercept));
         }

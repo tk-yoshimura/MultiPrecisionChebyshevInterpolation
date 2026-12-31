@@ -39,13 +39,56 @@ namespace MultiPrecisionChebyshevInterpolation {
         public static LinearCombinationRationalChebyshevInterpolation<TPrecision> Fit(
             IEnumerable<LinearCombinationChebyshevObservation<TPrecision>> observations, int dimensions,
             IReadOnlyList<int> numeratorMaxDegrees, int denominatorMaxDegree, Action<long>? reportProgress = null) {
-            ArgumentNullException.ThrowIfNull(observations);
-            ArgumentNullException.ThrowIfNull(numeratorMaxDegrees);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dimensions);
-            ArgumentOutOfRangeException.ThrowIfNegative(denominatorMaxDegree);
-            if (numeratorMaxDegrees.Count == 0 || numeratorMaxDegrees.Any(degree => degree < 0)) {
-                throw new ArgumentException("Expected at least one nonnegative numerator degree.", nameof(numeratorMaxDegrees));
+            PreparedSystem system = Prepare(observations, dimensions, numeratorMaxDegrees, denominatorMaxDegree, reportProgress, reusable: false);
+            return Solve(system.Basis, system.NumeratorCounts, system.DenominatorCount, system.Columns, system.Target);
+        }
+
+        /// <summary>Fits degrees within the upper bounds of a reusable table of linear-combination observations.</summary>
+        public static LinearCombinationRationalChebyshevInterpolation<TPrecision> Fit(
+            LinearCombinationChebyshevSumTable<TPrecision> sumTable, IReadOnlyList<int> numeratorMaxDegrees, int denominatorMaxDegree) {
+            ArgumentNullException.ThrowIfNull(sumTable);
+            ValidateDegrees(numeratorMaxDegrees, denominatorMaxDegree);
+            PreparedSystem system = sumTable.System;
+            int maxDegree = Math.Max(numeratorMaxDegrees.Max(), denominatorMaxDegree);
+            if (numeratorMaxDegrees.Count != system.NumeratorCounts.Length || maxDegree > system.Basis.MaxDegree) {
+                throw new ArgumentException("Expected the table's numerator count and degrees within its upper bounds.", nameof(numeratorMaxDegrees));
             }
+
+            int[] counts = Array.ConvertAll(numeratorMaxDegrees.ToArray(), system.CountTerms);
+            int denominatorCount = system.CountTerms(denominatorMaxDegree);
+            if (denominatorCount > system.DenominatorCount) {
+                throw new ArgumentOutOfRangeException(nameof(denominatorMaxDegree), "The degree exceeds the table's denominator degree.");
+            }
+            int columnCount = checked(counts.Sum() + denominatorCount - 1);
+            if (system.ObservationCount < columnCount) {
+                throw new ArgumentException("The fit requires at least as many positive-weight equations as free coefficients.", nameof(sumTable));
+            }
+
+            var columns = new MultiPrecision<TPrecision>[columnCount][];
+            int source = 0, destination = 0;
+            for (int component = 0; component < counts.Length; component++) {
+                if (counts[component] > system.NumeratorCounts[component]) {
+                    throw new ArgumentOutOfRangeException(nameof(numeratorMaxDegrees), "A degree exceeds the corresponding table numerator degree.");
+                }
+                for (int term = 0; term < counts[component]; term++) {
+                    columns[destination++] = (MultiPrecision<TPrecision>[])system.Columns[source + term].Clone();
+                }
+                source += system.NumeratorCounts[component];
+            }
+            for (int term = 1; term < denominatorCount; term++) {
+                columns[destination++] = (MultiPrecision<TPrecision>[])system.Columns[source++].Clone();
+            }
+
+            ChebyshevBasis<TPrecision> basis = maxDegree == system.Basis.MaxDegree ? system.Basis
+                : ChebyshevBasis<TPrecision>.FromTotalDegree(sumTable.FeatureCount, maxDegree, Array.MaxLength, nameof(numeratorMaxDegrees));
+            return Solve(basis, counts, denominatorCount, columns, (MultiPrecision<TPrecision>[])system.Target.Clone());
+        }
+
+        internal static PreparedSystem Prepare(IEnumerable<LinearCombinationChebyshevObservation<TPrecision>> observations,
+            int dimensions, IReadOnlyList<int> numeratorMaxDegrees, int denominatorMaxDegree, Action<long>? reportProgress, bool reusable) {
+            ArgumentNullException.ThrowIfNull(observations);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dimensions);
+            ValidateDegrees(numeratorMaxDegrees, denominatorMaxDegree);
 
             int maxDegree = Math.Max(numeratorMaxDegrees.Max(), denominatorMaxDegree);
             var basis = ChebyshevBasis<TPrecision>.FromTotalDegree(dimensions, maxDegree, Array.MaxLength, nameof(numeratorMaxDegrees));
@@ -102,7 +145,10 @@ namespace MultiPrecisionChebyshevInterpolation {
                     reportProgress?.Invoke(reported);
                 }
             }
-            if (processed < columnCount) {
+            if (processed == 0) {
+                throw new ArgumentException("Expected at least one positive-weight equation.", nameof(observations));
+            }
+            if (!reusable && processed < columnCount) {
                 throw new ArgumentException("The fit requires at least as many positive-weight equations as free coefficients.", nameof(observations));
             }
             if (reported != processed) {
@@ -113,6 +159,34 @@ namespace MultiPrecisionChebyshevInterpolation {
             for (int column = 0; column < columnCount; column++) {
                 Array.Resize(ref columns[column], rows);
             }
+            if (reusable && rows > columnCount) {
+                // The discarded rows are orthogonal to every column in the table, including any subset used by a fit.
+                LeastSquares<TPrecision>.Compress(columns, target);
+                Array.Resize(ref target, columnCount);
+                for (int column = 0; column < columnCount; column++) {
+                    Array.Resize(ref columns[column], columnCount);
+                }
+            }
+            return new(basis, degrees, counts, denominatorCount, columns, target, processed);
+
+            int CountTerms(int degree) => Array.FindLastIndex(degrees, value => value <= degree) + 1;
+        }
+
+        internal sealed record PreparedSystem(ChebyshevBasis<TPrecision> Basis, int[] TermDegrees, int[] NumeratorCounts,
+            int DenominatorCount, MultiPrecision<TPrecision>[][] Columns, MultiPrecision<TPrecision>[] Target, long ObservationCount) {
+            internal int CountTerms(int degree) => Array.FindLastIndex(TermDegrees, value => value <= degree) + 1;
+        }
+
+        private static void ValidateDegrees(IReadOnlyList<int> numeratorMaxDegrees, int denominatorMaxDegree) {
+            ArgumentNullException.ThrowIfNull(numeratorMaxDegrees);
+            ArgumentOutOfRangeException.ThrowIfNegative(denominatorMaxDegree);
+            if (numeratorMaxDegrees.Count == 0 || numeratorMaxDegrees.Any(degree => degree < 0)) {
+                throw new ArgumentException("Expected at least one nonnegative numerator degree.", nameof(numeratorMaxDegrees));
+            }
+        }
+
+        private static LinearCombinationRationalChebyshevInterpolation<TPrecision> Solve(ChebyshevBasis<TPrecision> basis,
+            int[] counts, int denominatorCount, MultiPrecision<TPrecision>[][] columns, MultiPrecision<TPrecision>[] target) {
             Vector<TPrecision> parameters = LeastSquares<TPrecision>.Solve(columns, target);
             if (!Vector<TPrecision>.IsFinite(parameters)) {
                 throw new ArithmeticException("The fitted coefficients exceed the representable range.");
@@ -129,8 +203,6 @@ namespace MultiPrecisionChebyshevInterpolation {
                 q[term] = parameters[offset++];
             }
             return new(basis, p, q);
-
-            int CountTerms(int degree) => Array.FindLastIndex(degrees, value => value <= degree) + 1;
         }
 
         /// <summary>Creates an evaluator to reuse basis storage when evaluating multiple points.</summary>

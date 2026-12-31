@@ -35,6 +35,16 @@ namespace MultiPrecisionChebyshevInterpolation {
         internal int ConstantIndex { get; } = -1;
         internal int MaxDegree { get; }
 
+        internal static IEqualityComparer<int[]> DegreeComparer { get; } = EqualityComparer<int[]>.Create(
+            (left, right) => left.AsSpan().SequenceEqual(right),
+            row => {
+                HashCode hash = new();
+                foreach (int degree in row) {
+                    hash.Add(degree);
+                }
+                return hash.ToHashCode();
+            });
+
         internal static ChebyshevBasis<TPrecision> FromTotalDegree(int dimensions, int maxDegree, long maxTerms, string parameterName) {
             ArgumentOutOfRangeException.ThrowIfNegative(maxDegree, parameterName);
             maxTerms = Math.Min(maxTerms, Array.MaxLength);
@@ -79,15 +89,7 @@ namespace MultiPrecisionChebyshevInterpolation {
 
             int offset = implicitConstant ? 1 : 0;
             int[][] terms = new int[checked(degrees.Count + offset)][];
-            HashSet<int[]> seen = new(EqualityComparer<int[]>.Create(
-                (left, right) => left.AsSpan().SequenceEqual(right),
-                row => {
-                    HashCode hash = new();
-                    foreach (int degree in row) {
-                        hash.Add(degree);
-                    }
-                    return hash.ToHashCode();
-                }));
+            HashSet<int[]> seen = new(DegreeComparer);
             if (implicitConstant) {
                 terms[0] = new int[dimensions];
             }
@@ -112,6 +114,8 @@ namespace MultiPrecisionChebyshevInterpolation {
         }
 
         internal int[][] GetDegrees() => Array.ConvertAll(degrees, row => (int[])row.Clone());
+
+        internal int[] DegreeRow(int term) => degrees[term];
 
         internal string[] GetTermNames(string[] variableNames) {
             ArgumentNullException.ThrowIfNull(variableNames);
@@ -171,7 +175,7 @@ namespace MultiPrecisionChebyshevInterpolation {
             }
 
             // Return (T_n, T_(n+1)) without walking every degree in a sparse basis.
-            private static (MultiPrecision<TPrecision>, MultiPrecision<TPrecision>) EvaluatePair(MultiPrecision<TPrecision> x, int degree) {
+            internal static (MultiPrecision<TPrecision>, MultiPrecision<TPrecision>) EvaluatePair(MultiPrecision<TPrecision> x, int degree) {
                 if (degree == 0) {
                     return (MultiPrecision<TPrecision>.One, x);
                 }

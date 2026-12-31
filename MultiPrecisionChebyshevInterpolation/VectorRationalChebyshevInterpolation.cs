@@ -61,6 +61,15 @@ namespace MultiPrecisionChebyshevInterpolation {
             IReadOnlyList<MultiPrecision<TPrecision>?>? intercepts = null, Vector<TPrecision>? weights = null) =>
             Fit(new ChebyshevFit<TPrecision>.Training(xs, ys, weights), numeratorMaxDegrees, denominatorMaxDegree, intercepts);
 
+        /// <summary>Fits total-degree bases using cached observations and Chebyshev terms.</summary>
+        /// <remarks>Omitting weights uses the table's default weights.</remarks>
+        public static VectorRationalChebyshevInterpolation<TPrecision> Fit(SumTable<TPrecision> sumTable,
+            IReadOnlyList<int> numeratorMaxDegrees, int denominatorMaxDegree,
+            IReadOnlyList<MultiPrecision<TPrecision>?>? intercepts = null, Vector<TPrecision>? weights = null) {
+            ArgumentNullException.ThrowIfNull(sumTable);
+            return Fit(sumTable.CaptureWeights(weights), numeratorMaxDegrees, denominatorMaxDegree, intercepts);
+        }
+
         private static VectorRationalChebyshevInterpolation<TPrecision> Fit(ChebyshevFit<TPrecision>.Training data,
             IReadOnlyList<int> numeratorMaxDegrees, int denominatorMaxDegree, IReadOnlyList<MultiPrecision<TPrecision>?>? intercepts) {
             ValidateComponentCounts(data.OutputCount, numeratorMaxDegrees, nameof(numeratorMaxDegrees), intercepts);
@@ -93,6 +102,14 @@ namespace MultiPrecisionChebyshevInterpolation {
             IReadOnlyList<IReadOnlyList<IReadOnlyList<int>>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees,
             IReadOnlyList<MultiPrecision<TPrecision>?>? intercepts = null, Vector<TPrecision>? weights = null) =>
             Fit(new ChebyshevFit<TPrecision>.Training(xs, ys, weights), numeratorDegrees, denominatorDegrees, intercepts);
+
+        /// <summary>Fits explicit degree rows using cached observations and Chebyshev terms.</summary>
+        public static VectorRationalChebyshevInterpolation<TPrecision> Fit(SumTable<TPrecision> sumTable,
+            IReadOnlyList<IReadOnlyList<IReadOnlyList<int>>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees,
+            IReadOnlyList<MultiPrecision<TPrecision>?>? intercepts = null, Vector<TPrecision>? weights = null) {
+            ArgumentNullException.ThrowIfNull(sumTable);
+            return Fit(sumTable.CaptureWeights(weights), numeratorDegrees, denominatorDegrees, intercepts);
+        }
 
         private static VectorRationalChebyshevInterpolation<TPrecision> Fit(ChebyshevFit<TPrecision>.Training data,
             IReadOnlyList<IReadOnlyList<IReadOnlyList<int>>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees,
